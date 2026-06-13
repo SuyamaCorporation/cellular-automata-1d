@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>1次元セルオートマトン</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  canvas { background:#0b1020; display:block; max-width:100%; height:auto; image-rendering:pixelated; cursor:crosshair; }
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<div class="max-w-6xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">1 次元セルオートマトン</h1>
+    <p class="text-sm text-slate-400">Wolfram の Elementary Cellular Automaton — ルール 0-255 で 1 次元セル空間が生む 256 通りの宇宙</p>
+  </header>
+
+  <div class="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
+    <div class="bg-slate-800 rounded p-2">
+      <canvas id="canvas" width="800" height="400" aria-label="1D Cellular Automaton"></canvas>
+      <div class="flex gap-2 mt-2 flex-wrap items-center">
+        <button id="btnDraw" class="px-3 py-1 bg-emerald-600 rounded hover:bg-emerald-500">描画</button>
+        <button id="btnPng" class="px-3 py-1 bg-sky-600 rounded hover:bg-sky-500">PNG書出</button>
+        <span class="ml-auto text-xs text-slate-400" id="stat">rule=30 init=center gens=100</span>
+      </div>
+      <div class="text-xs text-slate-500 mt-1">上=世代 0、下に向かって世代進行。各セルの次状態は (左, 中, 右) の 8 通り → ルール bit でマップ。</div>
+      <div class="mt-2 text-xs">
+        <span class="text-slate-400">周期検出:</span> <span id="period" class="text-emerald-400">—</span>
+      </div>
+    </div>
+
+    <aside class="bg-slate-800 rounded p-3 space-y-3 text-sm">
+      <div>
+        <label class="block">ルール番号 (0-255): <span id="rLbl">30</span></label>
+        <input id="rule" type="range" min="0" max="255" step="1" value="30" class="w-full" />
+        <div class="flex gap-1 mt-1 text-xs">
+          <input id="ruleNum" type="number" min="0" max="255" value="30" class="w-20 px-1 text-slate-900 rounded" />
+          <span class="text-slate-400">直接入力</span>
+        </div>
+        <div class="text-xs text-slate-400 mt-1">bit: <span id="ruleBit">00011110</span></div>
+      </div>
+
+      <div>
+        <div class="mb-1">初期状態</div>
+        <select id="initMode" class="w-full text-slate-900 px-2 py-1 rounded">
+          <option value="center">中央 1 セル</option>
+          <option value="random">ランダム</option>
+          <option value="custom">カスタム（クリックで配置）</option>
+        </select>
+      </div>
+
+      <div>
+        <label class="block">世代数: <span id="gLbl">100</span></label>
+        <input id="gens" type="range" min="20" max="400" step="10" value="100" class="w-full" />
+      </div>
+
+      <div>
+        <label class="block">幅セル数: <span id="wLbl">200</span></label>
+        <input id="cellsW" type="range" min="50" max="400" step="10" value="200" class="w-full" />
+      </div>
+
+      <div>
+        <label class="block">セル色 (生): hue <span id="h1Lbl">200</span>°</label>
+        <input id="h1" type="range" min="0" max="360" step="5" value="200" class="w-full" />
+      </div>
+      <div>
+        <label class="block">セル色 (死): hue <span id="h2Lbl">240</span>°</label>
+        <input id="h2" type="range" min="0" max="360" step="5" value="240" class="w-full" />
+      </div>
+
+      <div class="border-t border-slate-700 pt-2">
+        <div class="mb-1 font-bold">プリセット（公知 Wolfram ルール）</div>
+        <div class="grid grid-cols-3 gap-1" id="presets"></div>
+      </div>
+
+      <div class="text-xs text-slate-400 border-t border-slate-700 pt-2">
+        <div class="font-bold text-slate-200 mb-1">ヒント</div>
+        <div>30 = 混沌・90 = Sierpinski 三角・110 = 万能計算可能・184 = 渋滞モデル</div>
+      </div>
+    </aside>
+  </div>
+
+  <p class="text-xs text-slate-500 mt-4">ローカル処理のみ・外部送信なし</p>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width, H = canvas.height;
+
+  const cfg = {
+    rule: 30,
+    initMode: "center",
+    gens: 100,
+    cellsW: 200,
+    h1: 200,
+    h2: 240,
+    custom: null, // Uint8Array
+  };
+
+  // プリセット 12 種（公知 Wolfram 代表ルール）
+  const presets = [
+    { n: 30,  d: "混沌" },
+    { n: 54,  d: "二相" },
+    { n: 60,  d: "Sierpinski左" },
+    { n: 73,  d: "縞" },
+    { n: 90,  d: "Sierpinski" },
+    { n: 102, d: "斜縞" },
+    { n: 105, d: "市松" },
+    { n: 110, d: "万能計算" },
+    { n: 126, d: "三角" },
+    { n: 150, d: "XOR" },
+    { n: 184, d: "渋滞" },
+    { n: 250, d: "塗潰" },
+  ];
+
+  const presetDiv = document.getElementById("presets");
+  presets.forEach(p => {
+    const b = document.createElement("button");
+    b.className = "text-xs px-2 py-1 bg-slate-700 rounded hover:bg-slate-600";
+    b.textContent = `${p.n} ${p.d}`;
+    b.addEventListener("click", () => {
+      cfg.rule = p.n;
+      document.getElementById("rule").value = p.n;
+      document.getElementById("ruleNum").value = p.n;
+      syncLabels();
+      render();
+    });
+    presetDiv.appendChild(b);
+  });
+
+  function ruleBitsOf(r) {
+    return r.toString(2).padStart(8, "0");
+  }
+
+  function syncLabels() {
+    document.getElementById("rLbl").textContent = cfg.rule;
+    document.getElementById("ruleBit").textContent = ruleBitsOf(cfg.rule);
+    document.getElementById("gLbl").textContent = cfg.gens;
+    document.getElementById("wLbl").textContent = cfg.cellsW;
+    document.getElementById("h1Lbl").textContent = cfg.h1;
+    document.getElementById("h2Lbl").textContent = cfg.h2;
+    document.getElementById("stat").textContent =
+      `rule=${cfg.rule} init=${cfg.initMode} gens=${cfg.gens}`;
+  }
+
+  function makeInitial() {
+    const n = cfg.cellsW;
+    const row = new Uint8Array(n);
+    if (cfg.initMode === "center") {
+      row[Math.floor(n / 2)] = 1;
+    } else if (cfg.initMode === "random") {
+      for (let i = 0; i < n; i++) row[i] = Math.random() < 0.5 ? 1 : 0;
+    } else if (cfg.initMode === "custom") {
+      if (cfg.custom && cfg.custom.length === n) row.set(cfg.custom);
+      else row[Math.floor(n / 2)] = 1;
+    }
+    return row;
+  }
+
+  function nextRow(row, rule) {
+    const n = row.length;
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      // トーラス境界
+      const l = row[(i - 1 + n) % n];
+      const c = row[i];
+      const r = row[(i + 1) % n];
+      const idx = (l << 2) | (c << 1) | r; // 0-7
+      out[i] = (rule >> idx) & 1;
+    }
+    return out;
+  }
+
+  function detectPeriod(rows) {
+    // 直近 N 世代で row が一致する周期を検出
+    // 最後の row が過去のどの row と一致するか
+    const last = rows[rows.length - 1];
+    const N = rows.length;
+    for (let p = 1; p <= Math.min(20, N - 1); p++) {
+      let ok = true;
+      const prev = rows[N - 1 - p];
+      for (let i = 0; i < last.length; i++) {
+        if (last[i] !== prev[i]) { ok = false; break; }
+      }
+      if (ok) return p;
+    }
+    return null;
+  }
+
+  function render() {
+    const rows = [];
+    let row = makeInitial();
+    rows.push(row);
+    for (let g = 1; g < cfg.gens; g++) {
+      row = nextRow(row, cfg.rule);
+      rows.push(row);
+    }
+
+    // 描画
+    const cellW = W / cfg.cellsW;
+    const cellH = H / cfg.gens;
+    const liveCol = `hsl(${cfg.h1},80%,60%)`;
+    const deadCol = `hsl(${cfg.h2},20%,12%)`;
+
+    // 背景を死色で塗る
+    ctx.fillStyle = deadCol;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = liveCol;
+    for (let g = 0; g < rows.length; g++) {
+      const r = rows[g];
+      for (let i = 0; i < r.length; i++) {
+        if (r[i]) ctx.fillRect(i * cellW, g * cellH, cellW + 0.5, cellH + 0.5);
+      }
+    }
+
+    // 周期検出
+    const p = detectPeriod(rows);
+    document.getElementById("period").textContent =
+      p ? `周期 ${p} 世代を検出（直近 ${cfg.gens} 内）` : "周期未検出（直近 20 世代以内）";
+
+    syncLabels();
+  }
+
+  // イベント
+  document.getElementById("rule").addEventListener("input", (e) => {
+    cfg.rule = parseInt(e.target.value);
+    document.getElementById("ruleNum").value = cfg.rule;
+    syncLabels();
+  });
+  document.getElementById("ruleNum").addEventListener("input", (e) => {
+    let v = parseInt(e.target.value);
+    if (isNaN(v)) v = 0;
+    v = Math.max(0, Math.min(255, v));
+    cfg.rule = v;
+    document.getElementById("rule").value = v;
+    syncLabels();
+  });
+  document.getElementById("initMode").addEventListener("change", (e) => {
+    cfg.initMode = e.target.value;
+    if (cfg.initMode === "custom" && !cfg.custom) {
+      cfg.custom = new Uint8Array(cfg.cellsW);
+      cfg.custom[Math.floor(cfg.cellsW / 2)] = 1;
+    }
+    syncLabels();
+  });
+  document.getElementById("gens").addEventListener("input", (e) => {
+    cfg.gens = parseInt(e.target.value);
+    syncLabels();
+  });
+  document.getElementById("cellsW").addEventListener("input", (e) => {
+    cfg.cellsW = parseInt(e.target.value);
+    // カスタム配列サイズ調整
+    if (cfg.custom) {
+      const old = cfg.custom;
+      cfg.custom = new Uint8Array(cfg.cellsW);
+      const len = Math.min(old.length, cfg.cellsW);
+      for (let i = 0; i < len; i++) cfg.custom[i] = old[i];
+    }
+    syncLabels();
+  });
+  document.getElementById("h1").addEventListener("input", (e) => {
+    cfg.h1 = parseInt(e.target.value);
+    syncLabels();
+  });
+  document.getElementById("h2").addEventListener("input", (e) => {
+    cfg.h2 = parseInt(e.target.value);
+    syncLabels();
+  });
+  document.getElementById("btnDraw").addEventListener("click", render);
+
+  // カスタム配置（最上段クリックでトグル）
+  canvas.addEventListener("click", (e) => {
+    if (cfg.initMode !== "custom") return;
+    if (!cfg.custom) cfg.custom = new Uint8Array(cfg.cellsW);
+    const rect = canvas.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (W / rect.width);
+    const y = (e.clientY - rect.top) * (H / rect.height);
+    const cellH = H / cfg.gens;
+    if (y > cellH * 2) return; // 最上段付近のみ
+    const i = Math.floor(x / (W / cfg.cellsW));
+    if (i < 0 || i >= cfg.cellsW) return;
+    cfg.custom[i] = cfg.custom[i] ? 0 : 1;
+    render();
+  });
+
+  document.getElementById("btnPng").addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = canvas.toDataURL("image/png");
+    a.download = `rule${cfg.rule}_${cfg.cellsW}x${cfg.gens}.png`;
+    a.click();
+  });
+
+  syncLabels();
+  render();
+})();
+</script>
+</body>
+</html>
